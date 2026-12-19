@@ -14,6 +14,7 @@ services:
       DSA_LISTEN: 127.0.0.1:18080
       DSA_ALLOWED_CIDRS: 127.0.0.1/32
       DSA_PASSWORD: ${DSA_PASSWORD:?请在 .env 设置强密码}
+      DSA_SKIP_STARTUP_TEST_FILE: /app/data/.skip-startup-relay4
       TZ: Asia/Shanghai
     volumes:
       - ./relay-data:/app/data
