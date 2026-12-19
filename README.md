@@ -1,9 +1,34 @@
 # cf-dns-select
 
+> 这是 `PeterHgg` 维护的独立 fork，包含原有 Cloudflare 优选 DNS 能力，以及本 fork 新增的指定域名 TCP/TLS 透传与透传流量监控。
+
+要在公网 VPS 用优选 IP 中转指定 CF 域名，请看 [TCP 透传版部署说明](README-透传.md)。
+
 > ⚡ Cloudflare 最优节点自动优选 + 多实例 AdGuard Home DNS 重写
 >
 > 定时测速找出当前最快的 Cloudflare IP，自动同步写入局域网内**多个 AdGuard Home 实例**的 DNS 重写表，
 > 让全屋设备无需任何配置即可享受最优的 Cloudflare 加速线路。
+
+## 本 fork 新增：指定 Cloudflare 域名 TCP 透传
+
+本 fork 在原有 Cloudflare 优选 IP + DNS 重写能力之外，新增了一套独立的 **TCP/TLS 透传模式**，用于把客户端连接转发到指定 Cloudflare 域名，不需要部署 3x-ui、Nginx 或额外 DNS 服务：
+
+```text
+客户端 → VPS 高位 TCP 端口 → Cloudflare 官方 IP:443 → 指定域名和原落地服务
+```
+
+新增能力包括：
+
+- **按 TLS SNI 限定目标**：只接受配置过的域名，只连接 Cloudflare 官方代理 IP 段的 `443`，不提供任意目标代理。
+- **保持原始 TLS**：VPS 不解密 TLS，不修改客户端的 VMess/Trojan/WebSocket/认证内容；客户端只需把 `server` 和 `port` 改为 VPS 入口，原域名、SNI、Host、路径和凭据保持不变。
+- **按真实业务握手选线**：支持 HTTPS 或 WebSocket 握手，使用真实域名、SNI、Host 和路径，对每条透传规则单独保存候选 IP 与结果。
+- **抗偶发抖动**：候选交错测 5 次，只有完整成功才入选；已有首选需要连续两轮确认才切换。
+- **首响应故障重试**：上游 TCP 建立后，如果 Cloudflare 没有在 3 秒内返回首个 TLS 字节，就关闭该连接并把原始 ClientHello 重放到下一个候选；已收到首响应的连接不迁移。
+- **按规则可达性守护**：每分钟用真实 SNI/路径检查启用握手测速的规则，连续两轮失败才切到可用备选，并且只影响新连接。
+- **透传流量监控**：面板按服务合计或单条规则统计实际经过透传的上下行字节、速率、峰值和活动连接，不使用整机网卡流量替代。
+- **独立面板与容器部署**：配置、测速结果和透传状态持久化，容器非 root 运行，支持健康检查。
+
+详细部署和客户端配置请看 [TCP 透传版部署说明](README-透传.md)。
 
 ## 这是什么
 

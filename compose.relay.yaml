@@ -1,0 +1,23 @@
+name: cf-dns-select-relay
+services:
+  cf-dns-select:
+    build:
+      context: .
+      args:
+        VERSION: 0.3.4-relay
+    image: cf-dns-select-relay:local
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DSA_CONFIG: /app/data/config.json
+      DSA_COLO_IP_DB: /app/data/colo_ip_db.json
+      DSA_LISTEN: 127.0.0.1:18080
+      DSA_ALLOWED_CIDRS: 127.0.0.1/32
+      DSA_PASSWORD: ${DSA_PASSWORD:?请在 .env 设置强密码}
+      TZ: Asia/Shanghai
+    volumes:
+      - ./relay-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

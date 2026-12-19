@@ -3,24 +3,35 @@ import { api } from '../api';
 import { toast } from '../Toast';
 
 export default function StatusPage() {
-  const [status, setStatus] = useState({});
+  const [snapshot, setSnapshot] = useState(null);
+  const [error, setError] = useState('');
   const [domains, setDomains] = useState([]);
+  const status = snapshot?.status || {};
+  const running = !!status.running;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async signal => {
     try {
-      const r = await api('/api/status');
-      setStatus(r.status || {});
-    } catch (e) { /* 401 由 App 处理 */ }
+      const r = await api('/api/status', { signal, cache: 'no-store' });
+      if (!r.status) throw new Error(r.error || '状态数据不可用');
+      if (!signal?.aborted) { setSnapshot(r); setError(''); }
+    } catch (e) {
+      if (!signal?.aborted) setError(e.message);
+    }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
-  // 测速进行中：1.5s 轮询
+  // 闲时也刷新，以便看到定时任务或其他页面变更后的首选。
   useEffect(() => {
-    if (!status.running) return undefined;
-    const t = setTimeout(load, 1500);
-    return () => clearTimeout(t);
-  }, [status, load]);
+    const controller = new AbortController();
+    let timer;
+    async function refresh() {
+      await load(controller.signal);
+      if (!controller.signal.aborted) timer = setTimeout(refresh, running ? 1500 : 5000);
+    }
+    timer = setTimeout(refresh, running ? 1500 : 5000);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [running, load]);
 
   useEffect(() => {
     api('/api/domains/list').then(r => setDomains(r.domains || [])).catch(() => {});
@@ -36,7 +47,9 @@ export default function StatusPage() {
 
   const results = status.results || [];
   const top3 = results.slice(0, 3);
-  const running = !!status.running;
+  const primaries = snapshot?.relay_primaries || [];
+  const savedIP = snapshot?.saved_best_ip;
+  const savedTime = snapshot?.saved_result_time;
   const p = status.progress;
 
   // 状态页域名 chips（通配域名用绿色外框标识）
@@ -48,8 +61,26 @@ export default function StatusPage() {
         <h1>状态</h1>
       </div>
 
+      {error && <p className="card-sub" role="alert">状态刷新失败：{error}{snapshot && '；暂显示上次读取的数据。'}</p>}
+      {primaries.length > 0 && <section className="card">
+        <h2>当前透传首选 IP</h2>
+        <p className="card-sub">新连接优先尝试这些 IP。显示的是当前选路，不是实时测速。</p>
+        <div className="stat-row">
+          {primaries.map(r => <div className="stat" key={`${r.port}:${r.domain}`}>
+            <div className="label">{r.port} · {r.domain}</div>
+            <div className={'value mono' + (r.ip ? ' ok' : '')}>{r.ip || '无可用首选'}</div>
+            <div className="label">
+              {r.shared ? '沿用通用优选' : '按规则独立优选'}
+              {r.probe && ` · ${r.probe.success}/${r.probe.attempts} 握手成功${r.probe.success > 0 ? ` · 中位 ${r.probe.median_ms} ms` : ''}`}
+            </div>
+            {r.tested_at && <div className="label">上次握手测速：{new Date(r.tested_at).toLocaleString('zh-CN', { hour12: false })}</div>}
+          </div>)}
+        </div>
+      </section>}
+
       <div className="card">
-        <div className="card-sub">{status.last_run_time ? '测速时间: ' + status.last_run_time : '尚未测速'}</div>
+        <h2>通用测速</h2>
+        <div className="card-sub">{status.last_run_time ? '最近一轮测速：' + status.last_run_time : savedTime ? '上次保存：' + savedTime : snapshot ? '暂无测速结果' : '正在读取状态…'}</div>
         <div className="stat-row">
           {top3.length ? top3.map((r, i) => (
             <div className="stat" key={i}>
@@ -60,7 +91,11 @@ export default function StatusPage() {
               </div>
             </div>
           )) : (
-            <div className="stat"><div className="label">最快 IP</div><div className="value mono">—</div></div>
+            <div className="stat">
+              <div className="label">上次保存的通用最快 IP</div>
+              <div className="value mono">{savedIP || '—'}</div>
+              {savedIP && status.last_run_time && savedTime && <div className="label">结果保存于 {savedTime}</div>}
+            </div>
           )}
         </div>
         <div className="actions">

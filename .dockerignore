@@ -1,6 +1,9 @@
 # .dockerignore
 .git
 data/
+relay-data/
+.env
+.env.*
 *.md
 !README.md
 result.csv

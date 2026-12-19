@@ -7,11 +7,15 @@ import StatusPage from './components/StatusPage';
 import DomainsPage from './components/DomainsPage';
 import SpeedtestPage from './components/SpeedtestPage';
 import InstancesPage from './components/InstancesPage';
+import RelayPage from './components/RelayPage';
+import TrafficPage from './components/TrafficPage';
 
 const PAGES = [
   { id: 'status', label: '状态' },
   { id: 'domains', label: '域名' },
   { id: 'speedtest', label: '测速' },
+  { id: 'relay', label: '透传' },
+  { id: 'traffic', label: '流量监控' },
   { id: 'instances', label: '实例' },
 ];
 
@@ -74,6 +78,8 @@ export default function App() {
             {page === 'status' && <StatusPage />}
             {page === 'domains' && <DomainsPage />}
             {page === 'speedtest' && <SpeedtestPage />}
+            {page === 'relay' && <RelayPage />}
+            {page === 'traffic' && <TrafficPage />}
             {page === 'instances' && <InstancesPage />}
           </>
         )}

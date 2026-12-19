@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -114,7 +115,26 @@ func main() {
 		return
 	}
 
-	srv.StartScheduler()
+	panel, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("Dashboard 服务启动失败: %v", err)
+	}
+	if err := srv.StartRelay(); err != nil {
+		log.Fatalf("透传服务启动失败: %v", err)
+	}
+	skipStartupTest := false
+	// Keep the marker in place until the deployment is verified, so a restart
+	// during verification cannot accidentally trigger a new selection.
+	if path := os.Getenv("DSA_SKIP_STARTUP_TEST_FILE"); path != "" {
+		if _, err := os.Stat(path); err == nil {
+			skipStartupTest = true
+		} else if !errors.Is(err, os.ErrNotExist) {
+			log.Fatalf("检查启动测速保护文件失败: %v", err)
+		}
+	}
+	stopTraffic := srv.StartTrafficMonitor()
+	defer stopTraffic()
+	srv.StartScheduler(skipStartupTest)
 
 	httpServer := &http.Server{
 		Addr:              addr,
@@ -150,7 +170,7 @@ func main() {
 		close(done)
 	}()
 
-	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := httpServer.Serve(panel); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("Dashboard 服务启动失败: %v", err)
 	}
 	<-done

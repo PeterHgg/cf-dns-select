@@ -83,6 +83,13 @@ body {
   padding: 6px 12px; border-radius: 980px;
 }
 .nav-logout:active { transform: scale(0.96); }
+@media (max-width: 640px) {
+  .nav { height: auto; }
+  .nav-inner { flex-wrap: wrap; padding: 5px 12px; gap: 0 8px; }
+  .nav-title { flex: 1; }
+  .nav-tabs { order: 1; flex: 1 0 100%; overflow-x: auto; }
+  .nav-tab { flex: 1 0 auto; padding: 6px 8px; white-space: nowrap; }
+}
 
 /* ---------- 布局 ---------- */
 .container { max-width: 980px; margin: 0 auto; padding: 28px 20px 40px; width: 100%; flex: 1; }

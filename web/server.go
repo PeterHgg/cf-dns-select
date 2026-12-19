@@ -2,6 +2,7 @@
 package web
 
 import (
+	"context"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/neon9809/cf-dns-select/config"
 	"github.com/neon9809/cf-dns-select/dns"
+	"github.com/neon9809/cf-dns-select/relay"
 	"github.com/neon9809/cf-dns-select/speedtest"
 )
 
@@ -74,8 +77,15 @@ type WrittenDomain struct {
 }
 
 // Server 是 dashboard 服务。
+type pendingRelay struct {
+	ip        string
+	confirmed int
+}
+
 type Server struct {
-	cfg *config.Config
+	cfg     *config.Config
+	relay   *relay.Manager
+	traffic trafficMonitor
 
 	password     string        // Dashboard 登录密码（首次启动随机生成并打印到日志）
 	allowedCIDRs *cidrList     // 允许访问的来源网段（必须显式配置）
@@ -90,10 +100,12 @@ type Server struct {
 	syncState syncJob        // P1-7：实例同步异步任务状态
 
 	// 可达性守护协程状态（单 IP 写入策略下的故障轮换）
-	activeIP      string        // 当前写入实例的生效 IP（可能已从最优轮换到备选）
-	failStreak    int           // 连续触发测速但无可用结果的次数（指数退避依据）
-	backoffUntil  time.Time     // 退避截止时间：在此之前不再重复触发测速
-	watchdogStop  chan struct{} // 可达性守护协程停止信号
+	activeIP      string                  // 当前写入实例的生效 IP（可能已从最优轮换到备选）
+	failStreak    int                     // 连续触发测速但无可用结果的次数（指数退避依据）
+	backoffUntil  time.Time               // 退避截止时间：在此之前不再重复触发测速
+	watchdogStop  chan struct{}           // 可达性守护协程停止信号
+	relayFailures map[string]int          // 每条透传规则的连续真实握手失败次数
+	relayPending  map[string]pendingRelay // 等待第二轮确认的新首选
 	stopChan      chan struct{}
 	ticker        *time.Ticker
 	schedInterval int // 当前生效的测速间隔（分钟），用于跳过无变化的调度器重启
@@ -109,13 +121,21 @@ func New(cfg *config.Config, password string, cidrs *cidrList) (*Server, error) 
 	if password == "" {
 		return nil, fmt.Errorf("Dashboard 登录密码不能为空")
 	}
-	s := &Server{
-		cfg:          cfg,
-		password:     password,
-		allowedCIDRs: cidrs,
-		sessions:     newSessionStore(),
-		loginLimit:   newLoginLimiter(),
+	routes, err := relay.NormalizeRoutes(cfg.RelayRoutes)
+	if err != nil {
+		return nil, fmt.Errorf("透传规则无效: %w", err)
 	}
+	cfg.RelayRoutes = routes
+	s := &Server{
+		cfg:           cfg,
+		password:      password,
+		allowedCIDRs:  cidrs,
+		sessions:      newSessionStore(),
+		loginLimit:    newLoginLimiter(),
+		relayFailures: make(map[string]int),
+		relayPending:  make(map[string]pendingRelay),
+	}
+	s.relay = relay.New(s.relayCandidatesFor)
 	// TLS 反代场景：设置 DSA_SECURE_COOKIES=1 使会话 cookie 携带 Secure 标志
 	if os.Getenv("DSA_SECURE_COOKIES") == "1" || strings.EqualFold(os.Getenv("DSA_SECURE_COOKIES"), "true") {
 		secureCookies = true
@@ -152,6 +172,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/status", limitBody(s.authMiddleware(s.handleStatus)))
 	mux.Handle("/api/config", limitBody(s.authMiddleware(s.handleConfig)))
 	mux.Handle("/api/run", limitBody(s.authMiddleware(s.handleRun)))
+	mux.Handle("/api/relay", limitBody(s.authMiddleware(s.handleRelay)))
+	mux.Handle("/api/traffic", limitBody(s.authMiddleware(s.handleTraffic)))
 	mux.Handle("/api/domains", limitBody(s.authMiddleware(s.handleDomains)))
 	// 前缀路由：DELETE /api/domains/{name} 路径参数形式。
 	// Go ServeMux 的 "/api/domains" 是精确匹配，不含子路径，
@@ -191,10 +213,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	st := s.status
 	st.Running = s.running // P0-4：把内部 running 同步进响应
 	history := append([]RunRecord(nil), s.history...)
+	savedIP, savedTime := s.cfg.LastResultIP, s.cfg.LastResultTime
+	primaries := s.relayPrimariesLocked()
 	s.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  st,
-		"history": history,
+		"status":            st,
+		"history":           history,
+		"saved_best_ip":     savedIP,
+		"saved_result_time": savedTime,
+		"relay_primaries":   primaries,
 	})
 }
 
@@ -1352,6 +1380,11 @@ func (s *Server) runOnce(trigger string) {
 		s.mu.Unlock()
 	}
 	if err != nil {
+		// A download/scan failure doesn't prevent rechecking already known relay IPs.
+		measured := s.measureRelayRoutes(cfg.RelayRoutes, nil, onProgress, relay.Probe)
+		s.mu.Lock()
+		s.saveRelayMeasurementsLocked(measured)
+		s.mu.Unlock()
 		// P2-8：失败时保留上一次的成功结果（BestIP/Results），仅追加错误信息。
 		// 用空 st 覆盖会导致首页最优节点与一致性检查全部退化为 unknown，误导排障。
 		s.mu.Lock()
@@ -1413,9 +1446,13 @@ func (s *Server) runOnce(trigger string) {
 		}
 	}
 
+	measured := s.measureRelayRoutes(cfg.RelayRoutes, allResults, onProgress, relay.Probe)
 	st.Results = allResults
 	best, ok := speedtest.Best(allResults)
 	if !ok {
+		s.mu.Lock()
+		s.saveRelayMeasurementsLocked(measured)
+		s.mu.Unlock()
 		st.LastError = "没有可用结果"
 		record.Error = "没有可用结果"
 		finish()
@@ -1499,7 +1536,12 @@ func (s *Server) runOnce(trigger string) {
 	s.activeIP = best.IP
 	s.failStreak = 0
 	s.backoffUntil = time.Time{}
+	previousSelections := slices.Clone(s.cfg.RelaySelections)
+	s.applyStableRelayMeasurementsLocked(measured)
 	saveErr := s.cfg.Save()
+	if saveErr != nil {
+		s.cfg.RelaySelections = previousSelections
+	}
 	s.mu.Unlock()
 	finish()
 	if saveErr != nil {
@@ -1517,20 +1559,23 @@ func (s *Server) RunOnceAndWait() {
 
 // StartScheduler 启动定时测速；若配置了 run_on_start 则立即执行一次（M-7）。
 // 同时启动可达性守护协程（每分钟探测当前生效 IP，不可达时轮换备选）。
-func (s *Server) StartScheduler() {
+func (s *Server) StartScheduler(skipStartupTest bool) {
 	s.restartScheduler()
 	s.StartWatchdog()
 
 	s.mu.Lock()
 	runOnStart := s.cfg.RunOnStart
 	s.mu.Unlock()
-	if runOnStart {
+	if skipStartupTest {
+		fmt.Println("本次启动跳过启动测速，保留现有 IP 和定时设置")
+	} else if runOnStart {
 		s.triggerRun("startup") // 内部会检查 running 状态，忙时跳过
 	}
 }
 
 // watchdogInterval 守护协程的探测周期。
 const watchdogInterval = time.Minute
+const relayFailureThreshold = 2
 
 // maxBackoff 指数退避的上限：连续失败封顶 60 分钟。
 const maxBackoff = 60 * time.Minute
@@ -1549,6 +1594,28 @@ func (s *Server) probeAlive(ip string) bool {
 	}
 	_ = conn.Close()
 	return true
+}
+
+// probeRelayRoute performs the same SNI/TLS/HTTP handshake used by selection.
+// It validates the route's real probe path rather than only TCP port 443.
+func (s *Server) probeRelayRoute(route relay.Route, ip string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := relay.Probe(ctx, route, ip)
+	return err == nil
+}
+
+func (s *Server) relayRoutePrimary(route relay.Route) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if selected := s.relaySelectionLocked(route); selected != nil && len(selected.Candidates) > 0 {
+		return selected.Candidates[0]
+	}
+	shared := relay.Candidates(s.relayCandidatesLocked())
+	if len(shared) > 0 {
+		return shared[0]
+	}
+	return ""
 }
 
 // candidateIPs 返回上次测速结果中的候选 IP 序列（按排名，最多取前 5 个）。
@@ -1654,6 +1721,78 @@ func (s *Server) StopWatchdog() {
 	s.mu.Unlock()
 }
 
+// watchdogRelayRoutes checks each independently-selected route. It returns true
+// when a route was handled, preventing the legacy shared-DNS watchdog from
+// changing unrelated state in the same minute.
+func (s *Server) watchdogRelayRoutes() bool {
+	s.mu.Lock()
+	routes := append([]relay.Route(nil), s.cfg.RelayRoutes...)
+	s.mu.Unlock()
+	handled := false
+	for _, route := range routes {
+		if route.ProbeMode == "" {
+			continue
+		}
+		handled = true
+		ip := s.relayRoutePrimary(route)
+		if ip == "" || s.probeRelayRoute(route, ip) {
+			s.mu.Lock()
+			s.relayFailures[route.Key()] = 0
+			s.mu.Unlock()
+			continue
+		}
+		s.mu.Lock()
+		s.relayFailures[route.Key()]++
+		failures := s.relayFailures[route.Key()]
+		s.mu.Unlock()
+		if failures < relayFailureThreshold {
+			log.Printf("[守护] 透传 %s 握手失败（%d/%d），暂不切换", route.Key(), failures, relayFailureThreshold)
+			continue
+		}
+		s.switchRelayToCandidate(route)
+	}
+	return handled
+}
+
+func (s *Server) switchRelayToCandidate(route relay.Route) {
+	s.mu.Lock()
+	var candidates []string
+	if selected := s.relaySelectionLocked(route); selected != nil {
+		candidates = append(candidates, selected.Candidates...)
+	} else {
+		candidates = relay.Candidates(s.relayCandidatesLocked())
+	}
+	current := ""
+	if len(candidates) > 0 {
+		current = candidates[0]
+	}
+	s.mu.Unlock()
+	for _, candidate := range candidates[1:] {
+		if !s.probeRelayRoute(route, candidate) {
+			continue
+		}
+		s.mu.Lock()
+		selected := s.relaySelectionLocked(route)
+		switched := selected != nil && len(selected.Candidates) > 0 && selected.Candidates[0] == current
+		if switched {
+			selected.Candidates = append([]string{candidate}, selected.Candidates...)
+			selected.Candidates = relay.Candidates(selected.Candidates)
+			if err := s.cfg.Save(); err != nil {
+				log.Printf("[守护] 透传 %s 保存备选失败: %v", route.Key(), err)
+				switched = false
+			}
+		}
+		if switched {
+			s.relayFailures[route.Key()] = 0
+		}
+		s.mu.Unlock()
+		if switched {
+			log.Printf("[守护] 透传 %s 切换到备选 IP %s（仅影响新连接）", route.Key(), candidate)
+		}
+		return
+	}
+}
+
 // watchdogOnce 执行一轮探测与故障处理。所有分支都保证不阻塞超过数秒。
 func (s *Server) watchdogOnce() {
 	// 退避期内不动作
@@ -1665,6 +1804,7 @@ func (s *Server) watchdogOnce() {
 	if inBackoff || running {
 		return
 	}
+	s.watchdogRelayRoutes()
 	if active == "" {
 		// 尚无生效 IP：若已有测速结果则接管最优，否则等首次测速完成
 		ips := s.candidateIPs()

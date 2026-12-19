@@ -1,7 +1,7 @@
 # ---- Go 构建阶段 ----
 # 前端不在此处构建：web/static 需预先产出（本地 npm run build，或由 CI 原生构建后传入上下文），
 # 避免多架构构建时用 QEMU 模拟执行 npm（极慢且易卡死）。
-FROM golang:1.23-alpine AS builder
+FROM golang:1.27.4-alpine AS builder
 
 ARG VERSION=dev
 # Go 模块代理：默认使用 goproxy.cn（国内可达）。
@@ -21,7 +21,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     -o /cf-dns-select .
 
 # ---- 运行阶段 ----
-FROM alpine:3.20
+FROM alpine:3.24
 
 RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S -g 1000 dsa && adduser -S -u 1000 -G dsa dsa

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/neon9809/cf-dns-select/relay"
 )
 
 // AdguardInstance 描述一个 DNS 实例（支持多实例同步写入，互为备份）。
@@ -71,6 +73,10 @@ type Config struct {
 	RunOnStart      bool         `json:"run_on_start"`           // 启动后立即执行一次测速
 	CustomDomains   []string     `json:"custom_domains"`         // 额外要写入 DNS 重写的域名列表（如 openrouter.ai）
 	DomainMetas     []DomainMeta `json:"domain_metas,omitempty"` // 域名元数据（与 CustomDomains 一一对应）
+
+	// TCP 透传（与 DNS 重写独立）
+	RelayRoutes     []relay.Route     `json:"relay_routes,omitempty"`
+	RelaySelections []relay.Selection `json:"relay_selections,omitempty"` // last per-route handshake measurements
 
 	// 写入策略
 	TestIPv6 bool `json:"test_ipv6"` // IPv6 是否参与测速与最优排名（与 IPv4 合并取最快；唯一开关）
@@ -187,6 +193,12 @@ func Global() *Config {
 // Clone 返回配置的深拷贝快照。
 func (c *Config) Clone() Config {
 	cp := *c
+	cp.RelayRoutes = append([]relay.Route(nil), c.RelayRoutes...)
+	cp.RelaySelections = append([]relay.Selection(nil), c.RelaySelections...)
+	for i := range cp.RelaySelections {
+		cp.RelaySelections[i].Candidates = append([]string(nil), cp.RelaySelections[i].Candidates...)
+		cp.RelaySelections[i].Results = append([]relay.ProbeResult(nil), cp.RelaySelections[i].Results...)
+	}
 	cp.CustomDomains = append([]string(nil), c.CustomDomains...)
 	cp.AdguardInstances = append([]AdguardInstance(nil), c.AdguardInstances...)
 	for i := range cp.AdguardInstances {

@@ -1,0 +1,47 @@
+.traffic-page {
+  --rx-line: #257de0;
+  --tx-line: #ed6b27;
+}
+@media (prefers-color-scheme: dark) {
+  .traffic-page { --rx-line: #338ced; --tx-line: #e76624; }
+}
+.traffic-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 8px 14px; margin-bottom: 16px; }
+.traffic-filters label { display: grid; gap: 4px; min-width: 0; color: var(--text-secondary); font-size: 13px; }
+.traffic-filters select, .traffic-filters button {
+  font: inherit; font-size: 14px; min-height: 36px; max-width: 100%; color: var(--text);
+  border: 1px solid var(--separator); padding: 6px 10px; border-radius: 9px; background: var(--bg-elevated);
+}
+.traffic-filters select { width: 100%; }
+.traffic-filters label:nth-child(2) { flex: 0 1 350px; }
+.traffic-filters button { cursor: pointer; }
+.traffic-status, .traffic-note { margin: 10px 0; color: var(--text-secondary); font-size: 13px; }
+.traffic-empty { padding: 20px 0; color: var(--text-secondary); }
+.traffic-page .stat small { color: var(--text-secondary); font-size: 13px; font-weight: 400; }
+.traffic-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+.traffic-legend span { display: inline-flex; gap: 7px; align-items: center; }
+.traffic-key { width: 20px; border-top: 2px solid var(--trace); }
+.traffic-key.trace-1 { border-top-style: dashed; }
+.trace-0 { --trace: var(--rx-line); }
+.trace-1 { --trace: var(--tx-line); }
+.traffic-svg { width: 100%; height: 215px; display: block; overflow: visible; }
+.traffic-svg text { fill: var(--text-secondary); font-size: 11px; }
+.traffic-svg .trace-0 text, .traffic-svg .trace-1 text { fill: var(--text); }
+.traffic-grid, .traffic-crosshair { stroke: var(--separator); vector-effect: non-scaling-stroke; }
+.traffic-crosshair { stroke: var(--text-tertiary); stroke-width: 1; }
+.traffic-line { stroke: var(--trace); stroke-width: 2; fill: none; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.trace-1 .traffic-line { stroke-dasharray: 5 4; }
+.traffic-dot { fill: var(--trace); stroke: var(--bg-elevated); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.traffic-readout { min-height: 27px; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.traffic-readout strong { color: var(--text); }
+.traffic-table { max-height: 350px; overflow: auto; font-variant-numeric: tabular-nums; }
+.traffic-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.traffic-table th, .traffic-table td { padding: 6px; border-bottom: 1px solid var(--separator); text-align: right; }
+.traffic-table th:first-child, .traffic-table td:first-child { text-align: left; }
+.traffic-table th { position: sticky; top: 0; background: var(--bg-elevated); }
+@media (max-width: 560px) {
+  .traffic-page .card { padding: 14px; }
+  .traffic-filters label:nth-child(2) { flex: 1 1 170px; }
+}
+@media (forced-colors: active) {
+  .traffic-page { --rx-line: CanvasText; --tx-line: CanvasText; }
+}
