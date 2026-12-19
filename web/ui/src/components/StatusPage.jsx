@@ -5,7 +5,6 @@ import { toast } from '../Toast';
 export default function StatusPage() {
   const [snapshot, setSnapshot] = useState(null);
   const [error, setError] = useState('');
-  const [domains, setDomains] = useState([]);
   const status = snapshot?.status || {};
   const running = !!status.running;
 
@@ -33,10 +32,6 @@ export default function StatusPage() {
     return () => { clearTimeout(timer); controller.abort(); };
   }, [running, load]);
 
-  useEffect(() => {
-    api('/api/domains/list').then(r => setDomains(r.domains || [])).catch(() => {});
-  }, []);
-
   const runNow = async () => {
     try {
       const r = await api('/api/run', { method: 'POST' });
@@ -51,9 +46,6 @@ export default function StatusPage() {
   const savedIP = snapshot?.saved_best_ip;
   const savedTime = snapshot?.saved_result_time;
   const p = status.progress;
-
-  // 状态页域名 chips（通配域名用绿色外框标识）
-  const domainList = domains || [];
 
   return (
     <div className="page active" id="page-status">
@@ -79,7 +71,7 @@ export default function StatusPage() {
       </section>}
 
       <div className="card">
-        <h2>通用测速</h2>
+        <h2>Cloudflare 候选扫描</h2>
         <div className="card-sub">{status.last_run_time ? '最近一轮测速：' + status.last_run_time : savedTime ? '上次保存：' + savedTime : snapshot ? '暂无测速结果' : '正在读取状态…'}</div>
         <div className="stat-row">
           {top3.length ? top3.map((r, i) => (
@@ -121,25 +113,6 @@ export default function StatusPage() {
           </div>
           <div className="progress-detail">{p && p.detail ? '正在测试：' + p.detail : ''}</div>
         </div>
-      </div>
-
-      <div className="card">
-        <h2>已配置域名</h2>
-        <div className="card-sub">以下域名由 Cloudflare 边缘节点提供服务，配置的 DNS 服务实例将为用户解析最快响应的 IP</div>
-        {domainList.length ? (
-          <div className="domains-wrap">
-            {domainList.map(d => (
-              <span
-                key={d.domain}
-                className={'domain-chip' + (d.wildcard ? ' wildcard' : '')}
-              >
-                {d.domain}
-              </span>
-            ))}
-          </div>
-        ) : (
-          <span className="hint">尚未配置任何域名</span>
-        )}
       </div>
     </div>
   );

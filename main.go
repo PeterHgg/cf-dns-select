@@ -1,9 +1,6 @@
-// cf-dns-select —— Cloudflare 最优节点自动优选 + 多实例 AdGuard Home DNS 重写。
+// cf-dns-select —— Cloudflare 指定域名 TCP/TLS 透传服务。
 //
-// 在原「Cloudflare 最优节点测速」能力之上，增加了：
-//   - 内置 Web Dashboard（登录鉴权 + 来源 CIDR 白名单）
-//   - 按设定频率自动测速，并将最快 IP 同步写入多个 AdGuard Home 实例的 DNS 重写表
-//   - 支持为任意使用 Cloudflare 的域名（如 openrouter.ai）写入同一条最优 IP 重写
+// 提供 SNI 限定的 Cloudflare 透传、真实握手选线、故障守护和流量监控。
 //
 // 安全要求（缺一不可启动）：
 //   - DSA_ALLOWED_CIDRS：允许访问 Dashboard 的来源网段（逗号分隔，如 192.168.0.0/23）
@@ -24,7 +21,6 @@ import (
 	"time"
 
 	"github.com/neon9809/cf-dns-select/config"
-	"github.com/neon9809/cf-dns-select/task"
 	"github.com/neon9809/cf-dns-select/web"
 )
 
@@ -41,10 +37,10 @@ func main() {
 	)
 	flag.StringVar(&listen, "listen", "0.0.0.0:8080", "Dashboard 监听地址")
 	flag.StringVar(&cfgFile, "config", "", "配置文件路径（默认 ./config.json，可用环境变量 DSA_CONFIG 覆盖）")
-	flag.BoolVar(&runOnce, "once", false, "只执行一次测速并写入后退出（供 cron 使用）")
+	flag.BoolVar(&runOnce, "once", false, "只执行一次透传握手测速并保存结果后退出")
 	flag.BoolVar(&printVer, "v", false, "打印版本")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "cf-dns-select %s —— Cloudflare 最优节点自动写入 AdGuard Home DNS 重写\n\n", version)
+		fmt.Fprintf(os.Stderr, "cf-dns-select %s —— Cloudflare TCP/TLS 透传\n\n", version)
 		fmt.Fprintln(os.Stderr, "参数：")
 		flag.PrintDefaults()
 	}
@@ -59,14 +55,10 @@ func main() {
 		os.Setenv("DSA_CONFIG", cfgFile)
 	}
 
-	task.InitRandSeed()
-
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("加载配置失败: %v", err)
 	}
-	config.SetGlobal(cfg)
-
 	// ------------------------------------------------------------------
 	// 安全门禁 1：必须显式配置允许的来源 CIDR 网段，否则拒绝启动
 	// ------------------------------------------------------------------
@@ -152,7 +144,7 @@ func main() {
 	fmt.Printf("==============================================\n\n")
 
 	// H-5：优雅退出 —— SIGTERM/SIGINT 后停止接收新连接，等待在途请求完成；
-	// P0-2：再等待在途测速任务完成（避免写入阶段被杀导致实例间不一致）
+	// 等待在途透传握手测速任务完成
 	done := make(chan struct{})
 	go func() {
 		sig := make(chan os.Signal, 1)

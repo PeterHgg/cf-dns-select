@@ -243,31 +243,6 @@ tr.clickable:hover { background: color-mix(in srgb, var(--accent) 5%, transparen
 .colo-tag .x { cursor: pointer; opacity: .6; font-weight: 700; }
 .colo-tag .x:hover { opacity: 1; }
 
-/* ---------- 实例行 ---------- */
-.inst-row {
-  display: flex; align-items: center; gap: 10px; padding: 12px 14px;
-  border: 1px solid var(--separator); border-radius: 14px; margin-bottom: 8px;
-  font-size: 13.5px; flex-wrap: wrap;
-}
-.inst-row .name { font-weight: 600; min-width: 64px; }
-.inst-row .url { color: var(--text-secondary); flex: 1; word-break: break-all; font-size: 12.5px; }
-
-/* ---------- 实例面板选项卡 ---------- */
-.seg {
-  display: inline-flex; background: var(--separator); border-radius: 10px; padding: 2.5px;
-  margin-bottom: 18px; gap: 2px;
-}
-.seg button {
-  appearance: none; border: none; background: none; cursor: pointer;
-  font: inherit; font-size: 13px; color: var(--text-secondary);
-  padding: 5px 16px; border-radius: 8px; font-weight: 500;
-  transition: background .15s ease, color .15s ease, transform .1s ease-out;
-}
-.seg button:active { transform: scale(0.97); }
-.seg button.active { background: var(--bg-elevated); color: var(--text); box-shadow: 0 1px 4px rgba(0,0,0,.1); }
-.seg-pane { display: none; }
-.seg-pane.active { display: block; animation: pageIn .22s cubic-bezier(0.25, 0.1, 0.25, 1); }
-
 /* ---------- 测速进行中的实时进度条 ---------- */
 .progress-wrap { margin-top: 14px; display: none; }
 .progress-wrap.show { display: block; }

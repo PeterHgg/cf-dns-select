@@ -1,5 +1,0 @@
-#!/bin/bash
-
-### config_init（cf-dns-select 沙箱无需额外处理）
-
-exit 0

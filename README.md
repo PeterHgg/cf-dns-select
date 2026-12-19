@@ -1,245 +1,75 @@
-# cf-dns-select
+# Cloudflare TCP Relay
 
-> 这是 `PeterHgg` 维护的独立 fork，包含原有 Cloudflare 优选 DNS 能力，以及本 fork 新增的指定域名 TCP/TLS 透传与透传流量监控。
+这是 `PeterHgg` 维护的独立 TCP/TLS 透传服务。它只保留：
 
-要在公网 VPS 用优选 IP 中转指定 CF 域名，请看 [TCP 透传版部署说明](README-透传.md)。
+- 按 TLS SNI 限定目标域名；
+- 只连接 Cloudflare 官方代理 IP 的 `443`；
+- HTTPS/WebSocket 真实握手测速和按规则选线；
+- 上游首响应超时后自动重试备用 IP；
+- 每条规则的连续失败守护和新连接切换；
+- 面板认证、配置持久化、健康检查和透传流量监控。
 
-> ⚡ Cloudflare 最优节点自动优选 + 多实例 AdGuard Home DNS 重写
->
-> 定时测速找出当前最快的 Cloudflare IP，自动同步写入局域网内**多个 AdGuard Home 实例**的 DNS 重写表，
-> 让全屋设备无需任何配置即可享受最优的 Cloudflare 加速线路。
+它**不管理 DNS、不写入 AdGuard Home、不提供任意目标代理、不解密 TLS**。
 
-## 本 fork 新增：指定 Cloudflare 域名 TCP 透传
+详细部署说明见 [README-透传.md](README-透传.md)。
 
-本 fork 在原有 Cloudflare 优选 IP + DNS 重写能力之外，新增了一套独立的 **TCP/TLS 透传模式**，用于把客户端连接转发到指定 Cloudflare 域名，不需要部署 3x-ui、Nginx 或额外 DNS 服务：
+## 工作方式
 
 ```text
-客户端 → VPS 高位 TCP 端口 → Cloudflare 官方 IP:443 → 指定域名和原落地服务
+客户端 → VPS 高位 TCP 入口 → Cloudflare 官方 IP:443 → 指定 SNI 域名和原落地服务
 ```
 
-新增能力包括：
+客户端只需把原节点的 `server` 和 `port` 改为 VPS 地址和透传入口；原域名、SNI、Host、WebSocket 路径、UUID 和证书校验保持不变。
 
-- **按 TLS SNI 限定目标**：只接受配置过的域名，只连接 Cloudflare 官方代理 IP 段的 `443`，不提供任意目标代理。
-- **保持原始 TLS**：VPS 不解密 TLS，不修改客户端的 VMess/Trojan/WebSocket/认证内容；客户端只需把 `server` 和 `port` 改为 VPS 入口，原域名、SNI、Host、路径和凭据保持不变。
-- **按真实业务握手选线**：支持 HTTPS 或 WebSocket 握手，使用真实域名、SNI、Host 和路径，对每条透传规则单独保存候选 IP 与结果。
-- **抗偶发抖动**：候选交错测 5 次，只有完整成功才入选；已有首选需要连续两轮确认才切换。
-- **首响应故障重试**：上游 TCP 建立后，如果 Cloudflare 没有在 3 秒内返回首个 TLS 字节，就关闭该连接并把原始 ClientHello 重放到下一个候选；已收到首响应的连接不迁移。
-- **按规则可达性守护**：每分钟用真实 SNI/路径检查启用握手测速的规则，连续两轮失败才切到可用备选，并且只影响新连接。
-- **透传流量监控**：面板按服务合计或单条规则统计实际经过透传的上下行字节、速率、峰值和活动连接，不使用整机网卡流量替代。
-- **独立面板与容器部署**：配置、测速结果和透传状态持久化，容器非 root 运行，支持健康检查。
+## 新连接稳定性
 
-详细部署和客户端配置请看 [TCP 透传版部署说明](README-透传.md)。
+- 每个候选 IP 交错进行 5 次真实握手，全部成功才进入可用列表。
+- 已有首选 IP 被替换前，需要连续两轮确认，减少单次波动导致的切换。
+- TCP 建立后，如果上游 3 秒内没有返回首个 TLS 字节，原始 ClientHello 会重放到下一个候选。
+- 首字节已经返回后不再迁移连接，避免破坏已建立的 TLS 会话。
+- 规则守护每分钟使用真实 SNI、路径和握手响应检查；连续两轮失败才切换备用，仅影响新连接。
 
-## 这是什么
+## 快速启动
 
-国外大量网站（OpenAI、openrouter.ai、Workers 应用等）托管在 Cloudflare CDN 上，
-但默认分配的节点对部分网络环境并不友好。本项目：
+```bash
+install -d -m 0700 -o 1000 -g 1000 relay-data
+if [ ! -e .env ]; then
+  (umask 077; printf 'DSA_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env)
+fi
+docker compose -f compose.relay.yaml up -d --build
+```
 
-1. **测速**：复用久经考验的 [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) 测速内核
-   （TCPing / HTTPing / 下载测速），从 Cloudflare 全部 IP 段中找出当前最快的节点；
-2. **写入**：通过 AdGuard Home 官方 HTTP API，把最快 IP 写入 DNS 重写规则——
-   支持通配符域名（如 `*.example.com`）和任意自定义域名列表；
-3. **守护**：内置可达性守护协程，每分钟探测当前生效 IP；不可达时自动轮换上次测速的
-   #2~#5 备选，全部失效则触发重新测速（指数退避）；
-4. **同步**：一次结果同时写入你的**全部 AdGuard Home 实例**（主备互备），
-   单实例故障不影响其他实例。
+面板默认只监听 `127.0.0.1:18080`，建议通过 SSH 隧道访问。透传入口端口由面板配置，建议只开放实际使用的高位端口，不要开放 `80/443`。
 
-与原项目的关系：本项目以 CloudflareSpeedTest 的 `task`/`utils` 包作为测速内核库，
-在其之上构建了全新的守护进程形态产品（Web Dashboard、多实例同步、安全门禁、容器化部署），
-并非其 CLI 工具的分支替代。
+## 面板功能
 
-## 功能一览
+- **状态**：服务健康、当前透传首选、握手成功率和中位延迟。
+- **透传**：配置入口端口、目标 SNI 域名、HTTPS/WebSocket 模式、路径和 HTTP Host。
+- **流量监控**：按服务合计或单条规则查看实际透传上下行字节、速率、峰值和活动连接。
 
-- 🔄 **自动调度**：按设定间隔（默认 60 分钟）自动测速；支持「启动时立即测一次」与手动触发
-- 💓 **可达性守护**：每分钟探测当前生效 IP；不可达时自动轮换备选（上次测速 #2~#5），
-  全部失效则重新测速并按指数退避（1→2→4→…→60 分钟）重试
-- 🎯 **最优节点写入**：测速结果按排名规则取最优，每个托管域名写 1 条重写；
-  「包含子域」的域名同时写裸域名与 `*.` 两条记录
-- ⚛️ **整表接管**：同步时先清空实例现有重写表，再整表重发，旧 IP / 重复 / 停用记录不会残留
-- ➕ **实例自定义重写**：每个实例可维护自己独有的非 Cloudflare 重写规则
-  （「查看重写」弹窗内编辑），随整表一并下发
-- 🏠 **多实例互备**：所有 AdGuard Home 实例同步写入，连通性并发探测
-- 🌐 **灵活域名**：主重写域名（支持通配符）+ 任意数量的附加域名（如 `openrouter.ai`）
-- 🔐 **安全内建**：
-  - 来源 CIDR 白名单门禁——未显式配置允许网段时**拒绝启动**
-  - Dashboard 登录鉴权（会话 Token、恒定时间比较、防爆破延迟）
-  - 未配置密码时自动生成随机密码并打印到启动日志
-  - API 回显凭据脱敏；前端全量转义防 XSS
-- 🖥️ **中文 Dashboard**：状态总览、实例管理、结果排行、写入记录、参数配置
-- 🐳 **容器化**：多阶段构建、非 root 运行、healthcheck、配置持久化
+## 配置迁移
 
-## 测速与排名规则
+旧版配置中的 DNS 实例、域名重写和其他未知字段会被忽略。启动时保留已有 `relay_routes` 和 `relay_selections`；保存配置后只写入纯透传字段。
 
-每轮测速顺序：IPv4 延迟 → IPv4 下载 → IPv6 延迟 → IPv6 下载（开启 IPv6 测速时）。
-IPv4 与 IPv6 结果合并后统一排名，写入实例的是排名第一的最优 IP：
+## 安全边界
 
-| 下载测速 | 排名优先级（从高到低） |
+- 目标必须是配置规则中的完整域名，客户端 TLS SNI 不匹配时拒绝。
+- 上游地址必须属于内置 Cloudflare 官方代理网段，目标端口固定为 `443`。
+- 面板 API 需要登录会话和 `DSA_ALLOWED_CIDRS` 来源白名单。
+- 透传不终止 TLS，不读取或修改加密后的 HTTP、WebSocket、UUID 或认证内容。
+
+## 环境变量
+
+| 变量 | 说明 |
 |---|---|
-| 启用（默认） | 下载速度 ↓ → 丢包率 ↓ → 平均延迟 ↓ |
-| 禁用 | 丢包率 ↓ → 平均延迟 ↓ |
-
-- 启用下载测速时以速度优先，速度相同才比丢包、延迟（例如 48 MB/s/67ms 的 IPv4 会排在 46 MB/s/61ms 的 IPv6 之前）
-- 禁用下载测速（`disable_download`）时完全按丢包率与平均延迟排名
-
-## 快速开始
-
-```bash
-git clone https://github.com/neon9809/cf-dns-select.git
-cd cf-dns-select
-
-# 1. 编辑 docker-compose.yml：把 DSA_ALLOWED_CIDRS 改成你局域网的实际网段
-# 2. 准备可写的数据目录（容器内用户 uid=1000）
-mkdir -p data && sudo chown -R 1000:1000 data
-
-docker compose up -d
-
-# 若未设置 DSA_PASSWORD，查看随机生成的登录密码：
-docker logs cf-dns-select | grep -A 3 "随机"
-```
-
-打开 `http://<宿主机IP>:8080/` 登录后：
-
-1. 在「AdGuard Home 实例」中添加你的实例（如 主 / 备），系统会自动检测连通性
-2. 配置主重写域名（支持通配符），并按需添加其他域名
-3. 保存配置 → 点击「立即测速并写入全部实例」
-
-## 环境变量 / 参数
-
-| 项 | 默认 | 说明 |
-|---|---|---|
-| `-listen` | `0.0.0.0:8080` | Dashboard 监听地址 |
-| `-config` | `./config.json` | 配置文件路径 |
-| `-once` | 关 | 只测速一次并写入后退出（适合 cron） |
-| `DSA_ALLOWED_CIDRS` | **无（必须配置）** | 允许访问 Dashboard 的来源网段，逗号分隔；未配置时进程拒绝启动 |
-| `DSA_PASSWORD` | 随机生成 | Dashboard 登录密码；未设置时每次启动生成新随机密码并打印到日志 |
-| `DSA_CONFIG` | — | 同 `-config` |
-| `DSA_LISTEN` | — | 同 `-listen`（命令行显式传参时优先） |
-| `DSA_COLO_IP_DB` | 跟随 IP 段文件目录 | IP→地区 学习库路径；Docker 部署建议设为 `/app/data/colo_ip_db.json` 以随数据卷持久化 |
-| `DSA_SECURE_COOKIES` | 关 | 置 `1` 后会话 cookie 携带 `Secure` 标志；**置于 HTTPS 反向代理之后时必须开启**，否则 cookie 明文传输 |
-
-## 支持的 DNS 实例类型
-
-实例管理支持多种 DNS 产品，添加实例时选择对应类型即可：
-
-| 类型 | 接入方式 | 生效方式 | 说明 |
-|---|---|---|---|
-| **AdGuard Home**（默认） | HTTP API（地址 + 用户名/密码） | 动态生效 | 同步时接管整张重写表：清空后整表重发 |
-| **Technitium DNS** | HTTP API（地址 + API Token） | 动态生效，无需重启 | 在指定 zone 下维护 A 记录，差集收敛；zone 可用 `地址?zone=xxx` 指定，缺省取主机名末两段 |
-| **dnsmasq** | 受管 hosts 文件 | `hostsdir` 自动热读入，无需重启 | 写独立 hosts 文件并挂载进本容器 |
-| **SmartDNS** | 受管 `conf-file` 规则文件 | 建议配置加载命令（如 `systemctl restart smartdns`） | 每域名一条 `address /domain/ip` |
-| **MosDNS** | 受管 `hosts` 插件规则文件 | 需重启服务（官方无热重载） | 「域名 IP」格式的外部规则文件 |
-
-### 文件型实例（dnsmasq / SmartDNS / MosDNS）配置要点
-
-1. **受管文件路径必须是本工具容器的绝对路径**——请把目标目录挂载进容器：
-   ```yaml
-   volumes:
-     - ./data:/app/data
-     - /etc/dnsmasq.d:/etc/dnsmasq.d   # 例：dnsmasq 受管文件所在目录
-   ```
-2. dnsmasq 侧把该文件纳入 hosts 来源（`addn-hosts=` 或以 `hostsdir` 方式运行），即可自动热读入；
-3. SmartDNS 在主配置加 `conf-file=/path/to/rules.conf`；MosDNS 在 `hosts` 插件的 `files` 中引用该文件；
-4. 受管文件由本工具全权生成（带自动生成头注释），**请勿手工编辑**；你自己的其他规则放在别的文件里不受影响。
-
-### SmartDNS / dnsmasq / MosDNS / Technitium 计划支持
-
-以上四类均已实现（见上表）。当前边界与后续计划：
-
-- **Technitium**：已支持 A 记录差集收敛；CNAME/AAAA 等记录类型、多 zone 自动发现暂未覆盖
-- **dnsmasq**：已支持受管 hosts 文件；`--host-record`/`--cname` 主配置项与 DBus 不在接管范围
-- **SmartDNS**：已支持 `address` 覆写；`cname`、`domain-set`、`domain-rules` 高级用法暂未覆盖
-- **MosDNS**：已支持 `hosts` 插件外部文件；`redirect`/`arbitrary` 插件暂未覆盖
-- **远程主机写入**（SSH/SFTP）：暂不支持；文件型要求规则文件可被本容器直接读写（挂载卷）
-
-## 安全模型说明
-
-- **CIDR 白名单只保护 API 接口**：静态页面与 `/api/health`（仅返回存活状态）对白名单外来源开放。这是有意设计——健康检查供容器/负载均衡探测使用；静态页不含任何数据（数据全部经鉴权 API 加载）。若需完全封锁，请在防火墙层面限制端口。
-- **不支持 `X-Forwarded-For`**：来源 IP 判定始终基于 TCP 对端地址（`RemoteAddr`），不信任任何请求头，避免伪造头绕过白名单。
-- 显式设置的 `DSA_PASSWORD` 长度不足 8 位时启动会打印警告（不拒绝启动）。
-
-## 反向代理部署
-
-支持置于 Nginx / Caddy / Traefik 等反代之后，但需注意以下事项：
-
-1. **CIDR 白名单填代理的网段**：由于不信任 XFF 头，Dashboard 看到的来源 IP 是代理的地址。例如 Nginx 与本服务同机部署时填 `127.0.0.1/32`。
-2. **必须设置 `DSA_SECURE_COOKIES=1`**：确保会话 cookie 仅经 HTTPS 传输。
-3. **登录限流按代理 IP 共享**：所有经同一代理访问的用户被视为同一来源 IP，一人多次输错密码触发锁定会影响所有人。建议仅在可信网络环境（如家庭内网 + 反代到公网）下这样部署。
-4. **不要在不可信网络直接暴露端口**：本服务设计为内网工具，公网直连风险自担。
-
-```nginx
-# Nginx 示例
-server {
-    listen 443 ssl;
-    server_name dns.example.com;
-    location / {
-        proxy_pass http://127.0.0.1:8080;
-        proxy_set_header Host $host;
-        # 注意：不要依赖 X-Forwarded-For 做访问控制，本服务不读取该头
-    }
-}
-```
-
-## HTTP API
-
-除 `/api/login`、`/api/health` 与静态页面外，全部接口需要登录（Bearer Token 或 HttpOnly Cookie），
-且来源 IP 必须在白名单网段内：
-
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/api/health` | 健康检查（公开） |
-| POST | `/api/login` | 登录，返回 Token |
-| GET | `/api/status` | 运行状态 + 最近测速结果 + 写入记录 |
-| GET/POST | `/api/config` | 读取（凭据脱敏）/ 更新配置 |
-| POST | `/api/run` | 触发一次测速+写入全部实例 |
-| GET/POST/DELETE | `/api/domains[/{name}]` | 管理额外域名列表 |
-| GET/POST/DELETE | `/api/instances` | 管理 AdGuard Home 实例（含连通性检测） |
-| POST | `/api/test-instance` | 测试单个实例连接（不保存） |
-| GET | `/api/rewrites?url=` | 列出指定实例当前的重写规则 |
-| POST/GET | `/api/instances/sync[?url=]` | 实例同步（异步）：POST 启动后台任务返回 202；GET 轮询任务状态与结果 |
-
-## 项目结构
-
-```
-main.go        守护进程入口（安全门禁、优雅退出）
-config/        配置模型与持久化（原子写入、脱敏、更新语义）
-adguard/       AdGuard Home 客户端（多实例、重试、原子更新）
-speedtest/     测速内核封装（包级互斥，非并发安全契约显式化）
-web/           Dashboard API + 内嵌前端（go:embed static）
-web/ui/        React 前端源码（Vite，构建产物输出到 web/static）
-task/ utils/   CloudflareSpeedTest 测速内核（上游代码，含少量健壮性修复）
-ip.txt         Cloudflare IPv4 段数据
-ipv6.txt       Cloudflare IPv6 段数据
-```
-
-## 前端开发
-
-前端为 React（Vite 构建），源码在 `web/ui/`，构建产物输出到 `web/static/` 并随 Go 二进制打包：
-
-```bash
-cd web/ui
-npm install
-npm run dev     # 开发模式：http://localhost:5173，/api 自动代理到 http://127.0.0.1:8080
-npm run build   # 构建到 web/static/，随后 go build 即打包最新前端
-```
-
-## 数据持久化
-
-全部配置保存在 `/app/data/config.json`。宿主目录属主需与容器用户（uid 1000）匹配：
-
-```bash
-sudo chown -R 1000:1000 ./data
-```
-
-## 从 cfs-adns 升级
-
-环境变量已更名：`CFS_*` → `DSA_*`（如 `CFS_PASSWORD` → `DSA_PASSWORD`）。
-`config.json` 格式兼容，直接复用挂载卷即可。
-
-## 致谢
-
-- [XIU2/CloudflareSpeedTest](https://github.com/XIU2/CloudflareSpeedTest) —— 测速内核
-- [AdguardTeam/AdGuardHome](https://github.com/AdguardTeam/AdGuardHome) —— DNS 重写能力
+| `DSA_CONFIG` | 配置文件路径，默认 `config.json` |
+| `DSA_LISTEN` | 面板监听地址，Compose 默认 `127.0.0.1:18080` |
+| `DSA_ALLOWED_CIDRS` | 面板来源 CIDR 白名单，必须显式配置 |
+| `DSA_PASSWORD` | 面板密码 |
+| `DSA_SECURE_COOKIES` | HTTPS 反代后设为 `1` |
+| `DSA_SKIP_STARTUP_TEST_FILE` | 存在时跳过启动测速，保留已有选线 |
+| `TZ` | 容器时区 |
 
 ## License
 
-GPL-3.0（继承自上游测速内核）
+见 [LICENSE](LICENSE)。

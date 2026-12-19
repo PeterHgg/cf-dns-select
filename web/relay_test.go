@@ -12,9 +12,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neon9809/cf-dns-select/config"
 	"github.com/neon9809/cf-dns-select/relay"
 	"github.com/neon9809/cf-dns-select/speedtest"
 )
+
+func newTestConfig() *config.Config {
+	return &config.Config{Port: 443, IntervalMinutes: 60, RelayRoutes: []relay.Route{}}
+}
+func mustParseCIDRs(t *testing.T) *cidrList {
+	t.Helper()
+	c, err := ParseCIDRs("127.0.0.1/32")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
 
 func TestRelayAPIUsesDashboardAuth(t *testing.T) {
 	s, err := New(newTestConfig(), "test-password", mustParseCIDRs(t))

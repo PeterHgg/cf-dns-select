@@ -48,7 +48,7 @@ export default function LoginOverlay({ show, onLogin }) {
         />
         <button className="btn-primary" onClick={doLogin} disabled={busy}>登 录</button>
         <div className="hint" style={{ marginTop: 14, textAlign: 'center' }}>请查阅容器日志获取访问密码</div>
-        <div className="hint" style={{ marginTop: 14, textAlign: 'center' }}>GitHub开源项目<a href="https://github.com/neon9809/cf-dns-select" target="_blank" rel="noopener">cf-dns-select</a></div>
+        <div className="hint" style={{ marginTop: 14, textAlign: 'center' }}>GitHub开源项目<a href="https://github.com/PeterHgg/cf-dns-select" target="_blank" rel="noopener">cf-dns-select</a></div>
       </div>
     </div>
   );

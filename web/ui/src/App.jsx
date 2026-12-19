@@ -4,19 +4,13 @@ import { ToastHost } from './Toast';
 import { AppModalHost } from './AppModal';
 import LoginOverlay from './components/LoginOverlay';
 import StatusPage from './components/StatusPage';
-import DomainsPage from './components/DomainsPage';
-import SpeedtestPage from './components/SpeedtestPage';
-import InstancesPage from './components/InstancesPage';
 import RelayPage from './components/RelayPage';
 import TrafficPage from './components/TrafficPage';
 
 const PAGES = [
   { id: 'status', label: '状态' },
-  { id: 'domains', label: '域名' },
-  { id: 'speedtest', label: '测速' },
   { id: 'relay', label: '透传' },
   { id: 'traffic', label: '流量监控' },
-  { id: 'instances', label: '实例' },
 ];
 
 export default function App() {
@@ -55,7 +49,7 @@ export default function App() {
       <nav className="nav">
         <div className="nav-inner">
           <div className="nav-title">
-            <a href="https://github.com/neon9809/cf-dns-select" target="_blank" rel="noopener">Cloudflare节点智选</a>
+            <a href="https://github.com/PeterHgg/cf-dns-select" target="_blank" rel="noopener">Cloudflare节点智选</a>
           </div>
           <div className="nav-tabs">
             {PAGES.map(p => (
@@ -76,18 +70,15 @@ export default function App() {
         {!checking && authed && (
           <>
             {page === 'status' && <StatusPage />}
-            {page === 'domains' && <DomainsPage />}
-            {page === 'speedtest' && <SpeedtestPage />}
             {page === 'relay' && <RelayPage />}
             {page === 'traffic' && <TrafficPage />}
-            {page === 'instances' && <InstancesPage />}
           </>
         )}
       </div>
 
       <footer className="footer">
         <span className="sep">GitHub开源项目</span>
-        <a href="https://github.com/neon9809/cf-dns-select" target="_blank" rel="noopener">cf-dns-select</a>
+        <a href="https://github.com/PeterHgg/cf-dns-select" target="_blank" rel="noopener">cf-dns-select</a>
       </footer>
 
       <ToastHost />
