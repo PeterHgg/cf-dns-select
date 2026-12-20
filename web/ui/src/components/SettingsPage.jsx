@@ -1,55 +1,187 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { toast } from '../Toast';
 
-export default function SettingsPage() {
-  const [cfg, setCfg] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [tls, setTls] = useState({ enabled: false, listen: '0.0.0.0:18443', cert: '', key: '', status: '未配置', source: '未配置', days_left: 0 });
-  const [acme, setAcme] = useState({ domain: '', email: '', apiBase: 'https://auth.acme-dns.io', cname: '', configured: false });
-  useEffect(() => { api('/api/config').then(setCfg).catch(e => setError(e.message)); api('/api/tls').then(r => setTls(t => ({ ...t, ...r, enabled: !!r.enabled, listen: r.listen || t.listen }))).catch(() => {}); api('/api/acme').then(setAcme).catch(() => {}); }, []);
-  const update = (key, value) => setCfg(c => ({ ...c, [key]: value }));
-  const save = async () => {
-    setBusy(true); setError('');
-    try { await api('/api/config', { method: 'POST', body: JSON.stringify({ interval_minutes: Number(cfg.interval_minutes), run_on_start: !!cfg.run_on_start, test_count: Number(cfg.test_count), ping_times: Number(cfg.ping_times), routines: Number(cfg.routines), disable_download: !!cfg.disable_download, test_ipv6: !!cfg.test_ipv6 }) }); toast('测速设置已保存'); }
-    catch (e) { setError(e.message); } finally { setBusy(false); }
-  };
-  const saveTLS = async () => { setBusy(true); setError(''); try { const r = await api('/api/tls', { method: 'POST', body: JSON.stringify({ enabled: true, listen: tls.listen, cert_pem: tls.cert, key_pem: tls.key }) }); setTls(t => ({ ...t, enabled: true })); toast('HTTPS 已保存；重启程序后生效'); } catch (e) { setError(e.message); } finally { setBusy(false); } };
-  const disableTLS = async () => { try { await api('/api/tls', { method: 'POST', body: JSON.stringify({ enabled: false }) }); setTls(t => ({ ...t, enabled: false })); toast('HTTPS 已关闭'); } catch (e) { setError(e.message); } };
-  if (!cfg) return <div className="card">{error || '加载中…'}</div>;
-  return <div className="card">
-    <h2>测速与守护设置</h2>
-    <p className="card-sub">定时任务只负责为透传规则重新扫描 Cloudflare 候选并进行真实握手选线。</p>
-    <div className="form-grid">
-      <label>自动测速间隔（分钟）<input type="number" min="0" value={cfg.interval_minutes ?? 60} onChange={e => update('interval_minutes', e.target.value)} /></label>
-      <label>每个候选延迟次数<input type="number" min="1" value={cfg.ping_times ?? 4} onChange={e => update('ping_times', e.target.value)} /></label>
-      <label>测速并发数<input type="number" min="1" value={cfg.routines ?? 200} onChange={e => update('routines', e.target.value)} /></label>
-      <label>下载测速数量<input type="number" min="1" value={cfg.test_count ?? 10} onChange={e => update('test_count', e.target.value)} /></label>
-      <label className="check-row"><input type="checkbox" checked={!!cfg.run_on_start} onChange={e => update('run_on_start', e.target.checked)} />启动时自动测速</label>
-      <label className="check-row"><input type="checkbox" checked={!!cfg.disable_download} onChange={e => update('disable_download', e.target.checked)} />禁用下载测速（只看延迟/丢包）</label>
-      <label className="check-row"><input type="checkbox" checked={!!cfg.test_ipv6} onChange={e => update('test_ipv6', e.target.checked)} />同时扫描 IPv6 候选</label>
-    </div>
-    <p className="hint">填 0 可关闭定时测速；手动测速仍可在状态页执行。保存后只影响新连接，不会强制中断已有连接。</p>
-    <div className="actions"><button className="btn-primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '保存设置'}</button>{error && <span className="badge err">{error}</span>}</div>
-    <hr />
-    <h2>面板 HTTPS</h2>
-    <div className={'tls-summary ' + (tls.status === 'active' ? 'active' : 'warning')}>
-      <div className="tls-summary-head"><span className="tls-dot" /> <strong>{tls.status === 'active' ? 'HTTPS 已启用' : tls.status === 'error' ? '证书异常' : 'HTTPS 未配置'}</strong><span className="badge">{tls.source}</span></div>
-      {tls.status === 'active' ? <div className="tls-grid"><div><small>证书域名</small><b>{tls.domain || '—'}</b></div><div><small>签发机构</small><b>{tls.issuer || '—'}</b></div><div><small>申请/生效时间</small><b>{tls.not_before ? new Date(tls.not_before).toLocaleString('zh-CN', { hour12: false }) : '—'}</b></div><div><small>到期时间</small><b>{tls.not_after ? new Date(tls.not_after).toLocaleString('zh-CN', { hour12: false }) : '—'}</b></div><div><small>剩余有效期</small><b className={tls.days_left < 30 ? 'danger-text' : 'ok-text'}>{tls.days_left} 天</b></div><div><small>监听地址</small><b className="mono">{tls.listen}</b></div></div> : <p className="card-sub">尚未检测到有效证书。导入证书或使用下方 acme-dns 自动申请。</p>}
-    </div>
-    <p className="card-sub">导入 PEM 格式证书和私钥。面板会校验证书有效期与私钥匹配，并在程序重启后监听 HTTPS 地址。</p>
-    <div className="form-grid">
-      <label>HTTPS 监听地址<input value={tls.listen} onChange={e => setTls(t => ({ ...t, listen: e.target.value }))} placeholder="0.0.0.0:18443" /></label>
-      <label>证书 PEM<textarea rows="6" value={tls.cert} onChange={e => setTls(t => ({ ...t, cert: e.target.value }))} placeholder="-----BEGIN CERTIFICATE-----" /></label>
-      <label>私钥 PEM<textarea rows="6" value={tls.key} onChange={e => setTls(t => ({ ...t, key: e.target.value }))} placeholder="-----BEGIN PRIVATE KEY-----" /></label>
-    </div>
-    <div className="actions"><button className="btn-primary" disabled={busy || !tls.cert || !tls.key} onClick={saveTLS}>导入并启用 HTTPS</button>{tls.enabled && <button className="btn-ghost" onClick={disableTLS}>关闭 HTTPS</button>}</div>
-    <hr />
-    <h2>Let's Encrypt / acme-dns</h2>
-    <p className="card-sub">首次注册会生成一个专用验证域名。请先在域名 DNS 中创建显示的 CNAME，再申请证书。面板不会保存或显示 acme-dns 密码。</p>
-    <div className="form-grid"><label>证书域名<input value={acme.domain} onChange={e => setAcme(a => ({ ...a, domain: e.target.value }))} placeholder="vip.example.com" /></label><label>联系邮箱<input value={acme.email} onChange={e => setAcme(a => ({ ...a, email: e.target.value }))} placeholder="用于 ACME 账户" /></label><label>acme-dns 地址<input value={acme.apiBase} onChange={e => setAcme(a => ({ ...a, apiBase: e.target.value }))} /></label></div>
-    <div className="actions"><button className="btn-ghost" disabled={busy || !acme.domain} onClick={async () => { setBusy(true); try { const r = await api('/api/acme', { method: 'POST', body: JSON.stringify({ action: 'register', domain: acme.domain, email: acme.email, api_base: acme.apiBase }) }); setAcme(a => ({ ...a, ...r, configured: true })); toast('已注册，请先创建 CNAME'); } catch(e) { setError(e.message); } finally { setBusy(false); } }}>注册 acme-dns</button><button className="btn-primary" disabled={busy || !acme.configured} onClick={async () => { setBusy(true); try { await api('/api/acme', { method: 'POST', body: JSON.stringify({ action: 'issue' }) }); toast('证书申请成功'); } catch(e) { setError(e.message); } finally { setBusy(false); } }}>申请证书</button></div>
-    {acme.cname && <p className="hint">请创建：<code>_acme-challenge.{acme.domain}</code> CNAME <code>{acme.cname}</code></p>}
+function StatusPill({ tone = 'muted', children }) {
+  return <span className={`settings-pill ${tone}`}><i aria-hidden="true" />{children}</span>;
+}
+
+function Metric({ label, value, mono = false, tone = '' }) {
+  return <div className="cert-metric">
+    <span>{label}</span>
+    <strong className={`${mono ? 'mono ' : ''}${tone}`}>{value || '—'}</strong>
   </div>;
 }
+
+function SectionHeading({ eyebrow, title, description, action }) {
+  return <div className="settings-section-head">
+    <div>
+      {eyebrow && <div className="settings-eyebrow">{eyebrow}</div>}
+      <h2>{title}</h2>
+      {description && <p>{description}</p>}
+    </div>
+    {action}
+  </div>;
+}
+
+function SettingsPage() {
+  const [cfg, setCfg] = useState(null);
+  const [tls, setTls] = useState({ enabled: false, listen: '0.0.0.0:18443', status: '未配置', source: '未配置', days_left: 0 });
+  const [acme, setAcme] = useState({ domain: '', email: '', apiBase: 'https://auth.acme-dns.io', cname: '', configured: false });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [showImport, setShowImport] = useState(false);
+  const [cert, setCert] = useState('');
+  const [key, setKey] = useState('');
+
+  const refresh = async () => {
+    const [config, tlsInfo, acmeInfo] = await Promise.all([
+      api('/api/config'),
+      api('/api/tls'),
+      api('/api/acme'),
+    ]);
+    setCfg(config);
+    setTls(t => ({ ...t, ...tlsInfo, enabled: !!tlsInfo.enabled, listen: tlsInfo.listen || t.listen }));
+    setAcme(a => ({ ...a, ...acmeInfo }));
+  };
+
+  useEffect(() => {
+    refresh().catch(e => setError(e.message));
+  }, []);
+
+  const update = (keyName, value) => setCfg(c => ({ ...c, [keyName]: value }));
+  const saveScanner = async () => {
+    setBusy(true); setError('');
+    try {
+      await api('/api/config', { method: 'POST', body: JSON.stringify({
+        interval_minutes: Number(cfg.interval_minutes),
+        run_on_start: !!cfg.run_on_start,
+        test_count: Number(cfg.test_count),
+        ping_times: Number(cfg.ping_times),
+        routines: Number(cfg.routines),
+        disable_download: !!cfg.disable_download,
+        test_ipv6: !!cfg.test_ipv6,
+      }) });
+      toast('测速策略已保存');
+      await refresh();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  const saveTLS = async () => {
+    setBusy(true); setError('');
+    try {
+      await api('/api/tls', { method: 'POST', body: JSON.stringify({ enabled: true, listen: tls.listen, cert_pem: cert, key_pem: key }) });
+      toast('证书已导入，重启后启用 HTTPS');
+      setShowImport(false); setCert(''); setKey(''); await refresh();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  const disableTLS = async () => {
+    setBusy(true); setError('');
+    try { await api('/api/tls', { method: 'POST', body: JSON.stringify({ enabled: false }) }); toast('面板 HTTPS 已关闭'); await refresh(); }
+    catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  const registerAcme = async () => {
+    setBusy(true); setError('');
+    try {
+      const result = await api('/api/acme', { method: 'POST', body: JSON.stringify({ action: 'register', domain: acme.domain, email: acme.email, api_base: acme.apiBase }) });
+      setAcme(a => ({ ...a, ...result, configured: true }));
+      toast('acme-dns 已注册，请创建验证 CNAME');
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  const issueAcme = async () => {
+    setBusy(true); setError('');
+    try { await api('/api/acme', { method: 'POST', body: JSON.stringify({ action: 'issue' }) }); toast('证书申请成功'); await refresh(); }
+    catch (e) { setError(e.message); } finally { setBusy(false); }
+  };
+
+  const certStatus = tls.status === 'active' ? 'active' : tls.status === 'error' ? 'error' : 'idle';
+  const certStatusText = certStatus === 'active' ? '证书正常' : certStatus === 'error' ? '证书异常' : '尚未配置';
+  const expiryText = tls.not_after ? new Date(tls.not_after).toLocaleDateString('zh-CN') : '—';
+  const sourceText = tls.source === '手动导入' ? '手动导入' : tls.source || '未配置';
+  const renewalText = tls.auto_renew ? '自动续期已开启' : '未启用自动续期';
+  const hasAcmeCname = !!acme.cname;
+  const scannerSummary = useMemo(() => {
+    if (!cfg) return '';
+    return `${cfg.interval_minutes || 0} 分钟 · ${cfg.disable_download ? '延迟模式' : '延迟 + 下载'}`;
+  }, [cfg]);
+
+  if (!cfg) return <div className="page active settings-page"><div className="settings-loading">{error || '正在加载设置…'}</div></div>;
+
+  return <div className="page active settings-page">
+    <header className="page-header settings-page-header">
+      <div><div className="settings-eyebrow">CONTROL CENTER</div><h1>设置</h1><p>集中管理测速策略、面板证书和自动续期。</p></div>
+      {error && <span className="badge err" role="alert">{error}</span>}
+    </header>
+
+    <section className={`certificate-hero ${certStatus}`} aria-label="证书概览">
+      <div className="certificate-hero-top">
+        <div className="certificate-title-wrap">
+          <div className={`certificate-icon ${certStatus}`} aria-hidden="true">TLS</div>
+          <div><div className="settings-eyebrow">PANEL HTTPS</div><h2>{tls.domain || '面板证书'}</h2><StatusPill tone={certStatus}>{certStatusText}</StatusPill></div>
+        </div>
+        <div className="certificate-actions">
+          <button className="btn-ghost" onClick={() => refresh().catch(e => setError(e.message))}>刷新状态</button>
+          {tls.enabled && <button className="btn-danger" onClick={disableTLS} disabled={busy}>关闭 HTTPS</button>}
+        </div>
+      </div>
+      <div className="certificate-metrics">
+        <Metric label="证书来源" value={sourceText} />
+        <Metric label="签发机构" value={tls.issuer} />
+        <Metric label="到期时间" value={expiryText} />
+        <Metric label="剩余有效期" value={tls.days_left != null ? `${tls.days_left} 天` : '—'} tone={tls.days_left < 30 ? 'danger-text' : 'ok-text'} />
+        <Metric label="监听地址" value={tls.listen} mono />
+        <Metric label="续期状态" value={renewalText} tone={tls.auto_renew ? 'ok-text' : ''} />
+      </div>
+      <div className="certificate-hero-foot">{tls.auto_renew ? '面板会定期检查证书，并在到期前通过 acme-dns 自动续期。' : '可以导入现有 PEM 证书，或在下方配置 acme-dns 自动申请。'}</div>
+    </section>
+
+    <div className="settings-grid">
+      <section className="settings-card">
+        <SectionHeading eyebrow="SCANNER" title="测速策略" description="控制 Cloudflare 候选扫描和透传规则重选线。" action={<span className="settings-summary">{scannerSummary}</span>} />
+        <div className="settings-form-grid">
+          <label>自动测速间隔（分钟）<input type="number" min="0" value={cfg.interval_minutes ?? 60} onChange={e => update('interval_minutes', e.target.value)} /></label>
+          <label>延迟测试次数<input type="number" min="1" value={cfg.ping_times ?? 4} onChange={e => update('ping_times', e.target.value)} /></label>
+          <label>测速并发数<input type="number" min="1" value={cfg.routines ?? 200} onChange={e => update('routines', e.target.value)} /></label>
+          <label>下载测速数量<input type="number" min="1" value={cfg.test_count ?? 10} onChange={e => update('test_count', e.target.value)} /></label>
+        </div>
+        <div className="settings-options">
+          <label className="settings-check"><input type="checkbox" checked={!!cfg.run_on_start} onChange={e => update('run_on_start', e.target.checked)} /><span><b>启动时测速</b><small>程序启动后自动扫描候选</small></span></label>
+          <label className="settings-check"><input type="checkbox" checked={!!cfg.disable_download} onChange={e => update('disable_download', e.target.checked)} /><span><b>仅延迟模式</b><small>关闭下载测速，减少探测流量</small></span></label>
+          <label className="settings-check"><input type="checkbox" checked={!!cfg.test_ipv6} onChange={e => update('test_ipv6', e.target.checked)} /><span><b>扫描 IPv6</b><small>将 IPv6 候选加入选线</small></span></label>
+        </div>
+        <div className="settings-card-foot"><span className="settings-help">填 0 可关闭自动测速；手动测速仍可在状态页执行。</span><button className="btn-primary" disabled={busy} onClick={saveScanner}>{busy ? '保存中…' : '保存策略'}</button></div>
+      </section>
+
+      <section className="settings-card">
+        <SectionHeading eyebrow="CERTIFICATE" title="导入证书" description="替换面板当前使用的 PEM 证书。" action={<StatusPill tone={certStatus}>{certStatusText}</StatusPill>} />
+        <div className="settings-form-grid single">
+          <label>HTTPS 监听地址<input value={tls.listen} onChange={e => setTls(t => ({ ...t, listen: e.target.value }))} placeholder="0.0.0.0:18443" /></label>
+        </div>
+        <details className="advanced-panel" open={showImport} onToggle={e => setShowImport(e.currentTarget.open)}>
+          <summary>展开 PEM 证书和私钥导入</summary>
+          <div className="advanced-content">
+            <label>证书 PEM<textarea rows="6" value={cert} onChange={e => setCert(e.target.value)} placeholder="-----BEGIN CERTIFICATE-----" /></label>
+            <label>私钥 PEM<textarea rows="6" value={key} onChange={e => setKey(e.target.value)} placeholder="-----BEGIN PRIVATE KEY-----" /></label>
+            <div className="settings-card-foot"><span className="settings-help">证书会先校验格式、有效期和私钥匹配关系。</span><button className="btn-primary" disabled={busy || !cert || !key} onClick={saveTLS}>导入并启用</button></div>
+          </div>
+        </details>
+      </section>
+
+      <section className="settings-card acme-card">
+        <SectionHeading eyebrow="AUTOMATION" title="ACME 自动续期" description="使用 acme-dns 的 DNS-01 验证申请 Let's Encrypt 证书。" action={acme.configured ? <StatusPill tone="active">已配置</StatusPill> : <StatusPill>未配置</StatusPill>} />
+        <div className="settings-form-grid">
+          <label>证书域名<input value={acme.domain} onChange={e => setAcme(a => ({ ...a, domain: e.target.value }))} placeholder="vip.example.com" /></label>
+          <label>联系邮箱<input value={acme.email} onChange={e => setAcme(a => ({ ...a, email: e.target.value }))} placeholder="用于 ACME 账户" /></label>
+        </div>
+        <label className="settings-field-wide">acme-dns 地址<input value={acme.apiBase} onChange={e => setAcme(a => ({ ...a, apiBase: e.target.value }))} /></label>
+        {hasAcmeCname && <div className="dns-instruction"><div className="dns-instruction-title">需要创建一次 DNS 委托</div><div className="dns-row"><span>记录名</span><code>_acme-challenge.{acme.domain}</code></div><div className="dns-row"><span>类型</span><b>CNAME</b></div><div className="dns-row"><span>目标</span><code>{acme.cname}</code></div></div>}
+        <div className="settings-card-foot"><span className="settings-help">{hasAcmeCname ? '创建 CNAME 并等待 DNS 生效后，再申请证书。' : '注册后会生成一次性的 CNAME 目标。'}</span><div className="button-group"><button className="btn-ghost" disabled={busy || !acme.domain} onClick={registerAcme}>注册 acme-dns</button><button className="btn-primary" disabled={busy || !acme.configured} onClick={issueAcme}>申请 / 续期证书</button></div></div>
+      </section>
+    </div>
+  </div>;
+}
+
+export default SettingsPage;
