@@ -6,9 +6,9 @@ export default function SettingsPage() {
   const [cfg, setCfg] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [tls, setTls] = useState({ enabled: false, listen: '0.0.0.0:18443', cert: '', key: '' });
+  const [tls, setTls] = useState({ enabled: false, listen: '0.0.0.0:18443', cert: '', key: '', status: '未配置', source: '未配置', days_left: 0 });
   const [acme, setAcme] = useState({ domain: '', email: '', apiBase: 'https://auth.acme-dns.io', cname: '', configured: false });
-  useEffect(() => { api('/api/config').then(setCfg).catch(e => setError(e.message)); api('/api/tls').then(r => setTls(t => ({ ...t, enabled: !!r.enabled, listen: r.listen || t.listen }))).catch(() => {}); api('/api/acme').then(setAcme).catch(() => {}); }, []);
+  useEffect(() => { api('/api/config').then(setCfg).catch(e => setError(e.message)); api('/api/tls').then(r => setTls(t => ({ ...t, ...r, enabled: !!r.enabled, listen: r.listen || t.listen }))).catch(() => {}); api('/api/acme').then(setAcme).catch(() => {}); }, []);
   const update = (key, value) => setCfg(c => ({ ...c, [key]: value }));
   const save = async () => {
     setBusy(true); setError('');
@@ -34,6 +34,10 @@ export default function SettingsPage() {
     <div className="actions"><button className="btn-primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '保存设置'}</button>{error && <span className="badge err">{error}</span>}</div>
     <hr />
     <h2>面板 HTTPS</h2>
+    <div className={'tls-summary ' + (tls.status === 'active' ? 'active' : 'warning')}>
+      <div className="tls-summary-head"><span className="tls-dot" /> <strong>{tls.status === 'active' ? 'HTTPS 已启用' : tls.status === 'error' ? '证书异常' : 'HTTPS 未配置'}</strong><span className="badge">{tls.source}</span></div>
+      {tls.status === 'active' ? <div className="tls-grid"><div><small>证书域名</small><b>{tls.domain || '—'}</b></div><div><small>签发机构</small><b>{tls.issuer || '—'}</b></div><div><small>申请/生效时间</small><b>{tls.not_before ? new Date(tls.not_before).toLocaleString('zh-CN', { hour12: false }) : '—'}</b></div><div><small>到期时间</small><b>{tls.not_after ? new Date(tls.not_after).toLocaleString('zh-CN', { hour12: false }) : '—'}</b></div><div><small>剩余有效期</small><b className={tls.days_left < 30 ? 'danger-text' : 'ok-text'}>{tls.days_left} 天</b></div><div><small>监听地址</small><b className="mono">{tls.listen}</b></div></div> : <p className="card-sub">尚未检测到有效证书。导入证书或使用下方 acme-dns 自动申请。</p>}
+    </div>
     <p className="card-sub">导入 PEM 格式证书和私钥。面板会校验证书有效期与私钥匹配，并在程序重启后监听 HTTPS 地址。</p>
     <div className="form-grid">
       <label>HTTPS 监听地址<input value={tls.listen} onChange={e => setTls(t => ({ ...t, listen: e.target.value }))} placeholder="0.0.0.0:18443" /></label>

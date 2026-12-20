@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"embed"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"io/fs"
@@ -196,12 +197,61 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": st, "history": history, "saved_best_ip": savedIP, "saved_result_time": savedTime, "relay_primaries": primaries})
 }
 
+func (s *Server) tlsStatus(cfg config.Config) map[string]any {
+	out := map[string]any{"enabled": cfg.TLSEnabled, "listen": cfg.TLSListen, "cert_file": cfg.TLSCertFile, "key_file": cfg.TLSKeyFile, "source": "未配置"}
+	if !cfg.TLSEnabled || cfg.TLSCertFile == "" {
+		return out
+	}
+	b, err := os.ReadFile(cfg.TLSCertFile)
+	if err != nil {
+		out["status"] = "error"
+		out["error"] = "证书文件不可读"
+		return out
+	}
+	block, _ := pem.Decode(b)
+	if block == nil {
+		out["status"] = "error"
+		out["error"] = "PEM 证书无效"
+		return out
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		out["status"] = "error"
+		out["error"] = "证书解析失败"
+		return out
+	}
+	remain := int(time.Until(cert.NotAfter).Hours() / 24)
+	if remain < 0 {
+		remain = 0
+	}
+	domains := cert.DNSNames
+	if len(domains) == 0 && cert.Subject.CommonName != "" {
+		domains = []string{cert.Subject.CommonName}
+	}
+	out["status"] = "active"
+	out["domain"] = cert.Subject.CommonName
+	out["domains"] = domains
+	out["issuer"] = cert.Issuer.CommonName
+	out["not_before"] = cert.NotBefore.Format(time.RFC3339)
+	out["not_after"] = cert.NotAfter.Format(time.RFC3339)
+	out["days_left"] = remain
+	if x, e := s.loadAcme(); e == nil && x.Domain != "" {
+		out["source"] = "acme-dns / Let’s Encrypt"
+		out["auto_renew"] = true
+		out["acme_domain"] = x.Domain
+	} else {
+		out["source"] = "手动导入"
+		out["auto_renew"] = false
+	}
+	return out
+}
+
 func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		s.mu.Lock()
 		cfg := s.cfg.Clone()
 		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"enabled": cfg.TLSEnabled, "listen": cfg.TLSListen, "cert_file": cfg.TLSCertFile, "key_file": cfg.TLSKeyFile})
+		writeJSON(w, http.StatusOK, s.tlsStatus(cfg))
 		return
 	}
 	if r.Method != http.MethodPost {
