@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -10,6 +12,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -124,6 +128,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/run", limitBody(s.authMiddleware(s.handleRun)))
 	mux.Handle("/api/relay", limitBody(s.authMiddleware(s.handleRelay)))
 	mux.Handle("/api/traffic", limitBody(s.authMiddleware(s.handleTraffic)))
+	mux.Handle("/api/domain-check", limitBody(s.authMiddleware(s.handleDomainCheck)))
+	mux.Handle("/api/tls", limitBody(s.authMiddleware(s.handleTLS)))
+	mux.Handle("/api/acme", limitBody(s.authMiddleware(s.handleAcme)))
 	return mux
 }
 
@@ -136,6 +143,47 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version})
 }
 
+func (s *Server) handleDomainCheck(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var input struct {
+		Domain string `json:"domain"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil || strings.TrimSpace(input.Domain) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "缺少 domain"})
+		return
+	}
+	domain, err := relay.NormalizeDomain(input.Domain)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	result := testCloudflareDomain(domain)
+	writeJSON(w, http.StatusOK, result)
+}
+
+func testCloudflareDomain(domain string) map[string]any {
+	result := map[string]any{"domain": domain, "is_cloudflare": false}
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get("https://" + domain)
+	if err != nil {
+		result["error"] = err.Error()
+		return result
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	server := resp.Header.Get("server")
+	ray := resp.Header.Get("cf-ray")
+	result["status_code"], result["server"], result["cf_ray"] = resp.StatusCode, server, ray
+	result["is_cloudflare"] = strings.EqualFold(server, "cloudflare") || ray != ""
+	if !result["is_cloudflare"].(bool) {
+		result["error"] = "未检测到 Cloudflare CDN 响应特征"
+	}
+	return result
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	st := s.status
@@ -146,6 +194,85 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"status": st, "history": history, "saved_best_ip": savedIP, "saved_result_time": savedTime, "relay_primaries": primaries})
+}
+
+func (s *Server) handleTLS(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		s.mu.Lock()
+		cfg := s.cfg.Clone()
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": cfg.TLSEnabled, "listen": cfg.TLSListen, "cert_file": cfg.TLSCertFile, "key_file": cfg.TLSKeyFile})
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var in struct {
+		Enabled bool   `json:"enabled"`
+		Listen  string `json:"listen"`
+		CertPEM string `json:"cert_pem"`
+		KeyPEM  string `json:"key_pem"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "JSON 格式错误"})
+		return
+	}
+	if !in.Enabled {
+		s.mu.Lock()
+		s.cfg.TLSEnabled = false
+		_ = s.cfg.Save()
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"enabled": false})
+		return
+	}
+	cert, err := tls.X509KeyPair([]byte(in.CertPEM), []byte(in.KeyPEM))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "证书和私钥不匹配或格式无效: " + err.Error()})
+		return
+	}
+	if len(cert.Certificate) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "证书内容为空"})
+		return
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无法解析证书"})
+		return
+	}
+	if time.Now().After(leaf.NotAfter) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "证书已过期"})
+		return
+	}
+	if strings.TrimSpace(in.Listen) == "" {
+		in.Listen = "0.0.0.0:18443"
+	}
+	cfgPath := "/app/data/tls/fullchain.pem"
+	keyPath := "/app/data/tls/privkey.pem"
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := os.WriteFile(cfgPath, []byte(in.CertPEM), 0600); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := os.WriteFile(keyPath, []byte(in.KeyPEM), 0600); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.cfg.TLSEnabled = true
+	s.cfg.TLSListen = in.Listen
+	s.cfg.TLSCertFile = cfgPath
+	s.cfg.TLSKeyFile = keyPath
+	err = s.cfg.Save()
+	s.mu.Unlock()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "listen": in.Listen, "not_after": leaf.NotAfter.Format(time.RFC3339)})
 }
 
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {

@@ -135,6 +135,9 @@ func New(candidates func(Route) []string) *Manager {
 }
 
 // NormalizeRoutes validates a copy so measurement and forwarding use the same route values.
+// NormalizeDomain validates and canonicalizes a target SNI domain.
+func NormalizeDomain(domain string) (string, error) { return normalizeDomain(domain) }
+
 func NormalizeRoutes(routes []Route) ([]Route, error) {
 	clean := append([]Route{}, routes...)
 	seen := make(map[string]bool, len(clean))

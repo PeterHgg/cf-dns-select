@@ -9,6 +9,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -93,6 +94,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("初始化 Dashboard 失败: %v", err)
 	}
+	srv.StartACMERenewal()
 
 	addr := listen
 	// M-4：命令行显式传参优先于环境变量
@@ -110,6 +112,26 @@ func main() {
 	panel, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatalf("Dashboard 服务启动失败: %v", err)
+	}
+	var tlsPanel net.Listener
+	if cfg.TLSEnabled && cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+		if _, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+			log.Fatalf("加载面板证书失败: %v", err)
+		}
+		tlsPanel, err = tls.Listen("tcp", cfg.TLSListen, &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+			return &cert, err
+		}})
+		if err != nil {
+			log.Fatalf("HTTPS 面板启动失败: %v", err)
+		}
+		go func() {
+			https := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second, IdleTimeout: 120 * time.Second}
+			if err := https.Serve(tlsPanel); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("HTTPS 面板退出: %v", err)
+			}
+		}()
+		fmt.Printf("  HTTPS Dashboard: https://%s/\n", cfg.TLSListen)
 	}
 	if err := srv.StartRelay(); err != nil {
 		log.Fatalf("透传服务启动失败: %v", err)

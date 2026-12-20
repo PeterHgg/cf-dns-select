@@ -100,7 +100,23 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求必须包含 routes 数组"})
 			return
 		}
-		if err := s.relay.Apply(*body.Routes, func(routes []relay.Route) error {
+		clean, err := relay.NormalizeRoutes(*body.Routes)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		for _, route := range clean {
+			check := testCloudflareDomain(route.Domain)
+			if ok, _ := check["is_cloudflare"].(bool); !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "目标域名未通过 Cloudflare CDN 检测", "domain": route.Domain, "check": check})
+				return
+			}
+			if route.ProbeMode == "" {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "每条透传规则必须选择 HTTPS 或 WebSocket 握手方式", "domain": route.Domain})
+				return
+			}
+		}
+		if err := s.relay.Apply(clean, func(routes []relay.Route) error {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			previous, previousSelections := s.cfg.RelayRoutes, s.cfg.RelaySelections

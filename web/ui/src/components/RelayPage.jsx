@@ -38,6 +38,8 @@ export default function RelayPage() {
   const [routes, setRoutes] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [checks, setChecks] = useState({});
+  const [checking, setChecking] = useState(false);
   const nextId = useRef(0);
   const withIds = items => items.map(route => ({ ...route, id: nextId.current++ }));
 
@@ -54,6 +56,12 @@ export default function RelayPage() {
   };
 
   useEffect(() => { load(); }, []);
+
+  const checkDomain = async route => {
+    setChecking(true); setError('');
+    try { const result = await api('/api/domain-check', { method: 'POST', body: JSON.stringify({ domain: route.domain }) }); setChecks(c => ({ ...c, [route.id]: result })); if (!result.is_cloudflare) setError(result.error || '目标域名未通过 Cloudflare 检测'); }
+    catch (e) { setError(e.message); } finally { setChecking(false); }
+  };
 
   const save = async e => {
     e.preventDefault();
@@ -75,7 +83,7 @@ export default function RelayPage() {
     <div className="card">
       <h2>TCP 透传</h2>
       <div className="card-sub">手动填写入口端口和目标域名。同一个端口可以添加多条规则，按 TLS SNI 匹配域名，再转往 VPS 测出的 Cloudflare IP:443。</div>
-      <p className="hint">选好握手方式后，保存并到「测速」运行一轮。每条规则单独比较真实握手；未启用的规则仍使用通用优选。</p>
+      <p className="hint">先检测目标域名确实由 Cloudflare CDN 提供，再选择 HTTPS 或 WebSocket 握手并保存。每条规则单独比较真实握手。</p>
       {error && <p role="alert" className="badge err">{error}</p>}
       {!state ? <button className="btn-ghost" disabled={busy} onClick={load}>{busy ? '加载中…' : '重新加载'}</button> : (
         <form onSubmit={save}>
@@ -84,9 +92,11 @@ export default function RelayPage() {
               <div key={route.id} style={{ marginBottom: 16 }}>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
                   <label>入口端口 <input required type="number" min="1" max="65535" step="1" placeholder="13570" value={route.port} onChange={e => update(route.id, { port: e.target.value })} /></label>
-                  <input required aria-label="目标域名" type="text" placeholder="cdn.example.com" value={route.domain} onChange={e => update(route.id, { domain: e.target.value })} />
+                  <input required aria-label="目标域名" type="text" placeholder="cdn.example.com" value={route.domain} onChange={e => { update(route.id, { domain: e.target.value }); setChecks(c => ({ ...c, [route.id]: undefined })); }} />
+                  <button type="button" className="btn-ghost" disabled={checking || !route.domain} onClick={() => checkDomain(route)}>{checking ? '检测中…' : '检测 Cloudflare'}</button>
+                  {checks[route.id]?.is_cloudflare && <span className="badge ok">Cloudflare CDN</span>}
                   <label>优选方式 <select value={route.probe_mode || ''} onChange={e => update(route.id, { probe_mode: e.target.value })}>
-                    <option value="">通用优选</option>
+                    <option value="">请选择握手方式</option>
                     <option value="https">HTTPS 握手</option>
                     <option value="websocket">WebSocket 握手</option>
                   </select></label>

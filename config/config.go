@@ -28,6 +28,10 @@ type Config struct {
 	TestIPv6        bool    `json:"test_ipv6"`
 	IntervalMinutes int     `json:"interval_minutes"`
 	RunOnStart      bool    `json:"run_on_start"`
+	TLSEnabled      bool    `json:"tls_enabled"`
+	TLSListen       string  `json:"tls_listen"`
+	TLSCertFile     string  `json:"tls_cert_file,omitempty"`
+	TLSKeyFile      string  `json:"tls_key_file,omitempty"`
 
 	RelayRoutes     []relay.Route     `json:"relay_routes,omitempty"`
 	RelaySelections []relay.Selection `json:"relay_selections,omitempty"`
@@ -50,7 +54,7 @@ func resolveCfgPath() string {
 }
 
 func Default() *Config {
-	return &Config{IPFile: "ip.txt", Port: 443, TestCount: 10, PingTimes: 4, Routines: 200, IntervalMinutes: 60, TestIPv6: true}
+	return &Config{IPFile: "ip.txt", Port: 443, TestCount: 10, PingTimes: 4, Routines: 200, IntervalMinutes: 60, TestIPv6: true, TLSListen: "0.0.0.0:18443"}
 }
 
 func Load() (*Config, error) {
@@ -176,6 +180,18 @@ func (c *Config) ApplyUpdateFields(in Config, present map[string]bool) {
 	}
 	if apply("run_on_start") {
 		c.RunOnStart = in.RunOnStart
+	}
+	if apply("tls_enabled") {
+		c.TLSEnabled = in.TLSEnabled
+	}
+	if apply("tls_listen") {
+		c.TLSListen = in.TLSListen
+	}
+	if apply("tls_cert_file") {
+		c.TLSCertFile = in.TLSCertFile
+	}
+	if apply("tls_key_file") {
+		c.TLSKeyFile = in.TLSKeyFile
 	}
 	c.LastResultIP, c.LastResultTime = old.LastResultIP, old.LastResultTime
 }

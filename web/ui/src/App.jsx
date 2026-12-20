@@ -6,11 +6,13 @@ import LoginOverlay from './components/LoginOverlay';
 import StatusPage from './components/StatusPage';
 import RelayPage from './components/RelayPage';
 import TrafficPage from './components/TrafficPage';
+import SettingsPage from './components/SettingsPage';
 
 const PAGES = [
   { id: 'status', label: '状态' },
   { id: 'relay', label: '透传' },
   { id: 'traffic', label: '流量监控' },
+  { id: 'settings', label: '设置' },
 ];
 
 export default function App() {
@@ -72,6 +74,7 @@ export default function App() {
             {page === 'status' && <StatusPage />}
             {page === 'relay' && <RelayPage />}
             {page === 'traffic' && <TrafficPage />}
+            {page === 'settings' && <SettingsPage />}
           </>
         )}
       </div>
