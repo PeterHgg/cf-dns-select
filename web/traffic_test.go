@@ -68,7 +68,7 @@ func TestTrafficAPIAuthenticatedAndSelectsSource(t *testing.T) {
 	}
 	const loopback = "127.0.0.1:30000"
 	request(http.MethodGet, "", "", loopback, http.StatusUnauthorized)
-	request(http.MethodGet, "", token, "192.0.2.2:30000", http.StatusForbidden)
+	request(http.MethodGet, "", token, "192.0.2.2:30000", http.StatusOK)
 	request(http.MethodPost, "", token, loopback, http.StatusMethodNotAllowed)
 	for _, tc := range []struct {
 		query, id string

@@ -61,14 +61,6 @@ func main() {
 		log.Fatalf("加载配置失败: %v", err)
 	}
 	// ------------------------------------------------------------------
-	// 安全门禁 1：必须显式配置允许的来源 CIDR 网段，否则拒绝启动
-	// ------------------------------------------------------------------
-	cidrs, err := web.ParseCIDRs(os.Getenv("DSA_ALLOWED_CIDRS"))
-	if err != nil {
-		log.Fatalf("[安全门禁] %v", err)
-	}
-
-	// ------------------------------------------------------------------
 	// 安全门禁 2：Dashboard 登录密码。
 	//   - 环境变量 DSA_PASSWORD 显式指定；
 	//   - 未指定时首次启动生成随机密码并打印到容器日志。
@@ -90,7 +82,7 @@ func main() {
 		fmt.Println("[警告] DSA_PASSWORD 长度不足 8 位，存在被暴力破解的风险，建议使用更强的密码。")
 	}
 
-	srv, err := web.New(cfg, password, cidrs)
+	srv, err := web.New(cfg, password, nil)
 	if err != nil {
 		log.Fatalf("初始化 Dashboard 失败: %v", err)
 	}

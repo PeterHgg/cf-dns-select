@@ -292,12 +292,7 @@ func clientIP(r *http.Request) string {
 // authMiddleware 包装需要鉴权的 handler。
 func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// 1. 来源 CIDR 白名单
-		if s.allowedCIDRs != nil && !s.allowedCIDRs.contains(r.RemoteAddr) {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "来源 IP 不在允许的网段内"})
-			return
-		}
-		// 2. 会话 Token
+		// 密码登录签发的会话 Token 是唯一访问凭证。
 		if !s.sessions.valid(extractToken(r)) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "未登录或会话已过期"})
 			return
@@ -311,10 +306,6 @@ func (s *Server) authMiddleware(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if s.allowedCIDRs != nil && !s.allowedCIDRs.contains(r.RemoteAddr) {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "来源 IP 不在允许的网段内"})
 		return
 	}
 	ip := clientIP(r)

@@ -57,7 +57,7 @@ func TestRelayAPIUsesDashboardAuth(t *testing.T) {
 		return w
 	}
 	request(http.MethodGet, "127.0.0.1:30000", "", "", http.StatusUnauthorized)
-	request(http.MethodPut, "192.0.2.2:30000", token, `{"routes":[]}`, http.StatusForbidden)
+	request(http.MethodPut, "192.0.2.2:30000", token, `{"routes":[]}`, http.StatusOK)
 	request(http.MethodPut, "127.0.0.1:30000", token, `{"routes":null}`, http.StatusBadRequest)
 	request(http.MethodPut, "127.0.0.1:30000", token, `{"routes":[{"port":65536,"domain":"cdn.example.com"}]}`, http.StatusBadRequest)
 	request(http.MethodPut, "127.0.0.1:30000", token, `{"routes":[{"port":25000.5,"domain":"cdn.example.com"}]}`, http.StatusBadRequest)
